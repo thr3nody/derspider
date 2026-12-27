@@ -3,3 +3,4 @@ derspider
 compile_commands.json
 .ccls-cache/
 .cache/
+scratch/
