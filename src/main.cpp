@@ -11,6 +11,7 @@
 #include "canvas.hpp"
 #include "ik.hpp"
 #include "leg.hpp"
+#include "body.hpp"
 
 namespace
 {
@@ -57,7 +58,15 @@ int main()
 	for (const double off : {-21.0, -7.0, 7.0, 21.0}) {
 		legs.push_back(Leg{off, Vec2{off, ground(off, base)}});
 	}
-	Vec2 body{0.0, base - rest_height};
+
+	Body body{};
+	body.position = Vec2{0.0, base - rest_height};
+	double floor_y{body.position.y};
+	bool grounded{false};
+
+	constexpr double gravity{300.0};
+	constexpr double move_rate{10.0};
+	constexpr double jump_speed{120.0};
 
 	double dir{0.0};
 
@@ -73,6 +82,10 @@ int main()
 		while ((n = ::read(STDIN_FILENO, buf, sizeof buf)) > 0) {
 			for (ssize_t i{0}; i < n; ++i) {
 				switch (buf[i]) {
+				case 'w':
+					// lompat coy
+					body.velocity.y = -jump_speed;
+					break;
 				case 'a':
 					dir = -1.0; // move left
 					break;
@@ -91,10 +104,13 @@ int main()
 			}
 		}
 
-		body.x += dir * speed * dt; // update
+		const double ax{move_rate * (dir * speed - body.velocity.x)};
+		body.integrate(Vec2{ax, gravity}, dt);
+
 		for (std::size_t i{0}; i < legs.size(); ++i) {
 			Leg &l{legs[i]};
-			const double rest_x{body.x + l.hip_offset + dir * lead};
+			const double rest_x{body.position.x + l.hip_offset +
+					    dir * lead};
 			if (l.is_stepping)
 				l.advance(dt, step_time, step_lift);
 			else if (std::abs(l.foot.x - rest_x) > stride) {
@@ -112,24 +128,35 @@ int main()
 		for (const Leg &l : legs)
 			mean_y += l.foot.y;
 		mean_y /= static_cast<double>(legs.size());
-		body.y += (mean_y - rest_height - body.y) *
-			  (1.0 - std::exp(-10.0 * dt));
+		floor_y += (mean_y - rest_height - floor_y) *
+			   (1.0 - std::exp(-10 * dt));
+		grounded = body.position.y >= floor_y;
+		if (grounded) {
+			body.position.y = floor_y;
+			if (body.velocity.y > 0) {
+				body.velocity.y = 0;
+			}
+		}
 
 		// draw/render
 		cv.clear();
-		const double cam{body.x - cv.w / 2.0};
+		const double cam{body.position.x - cv.w / 2.0};
 		for (int sx{0}; sx < cv.w; ++sx) {
 			cv.dot(sx, static_cast<int>(std::lround(
 					   ground(sx + cam, base))));
 		}
-		const double first{body.x + legs.front().hip_offset - 4.0 -
-				   cam};
-		const double last{body.x + legs.back().hip_offset + 4.0 - cam};
-		cv.line(Vec2{first, body.y}, Vec2{last, body.y});
-		cv.line(Vec2{first, body.y + 1.0}, Vec2{last, body.y + 1.0});
+		const double first{body.position.x + legs.front().hip_offset -
+				   4.0 - cam};
+		const double last{body.position.x + legs.back().hip_offset +
+				  4.0 - cam};
+		cv.line(Vec2{first, body.position.y},
+			Vec2{last, body.position.y});
+		cv.line(Vec2{first, body.position.y + 1.0},
+			Vec2{last, body.position.y + 1.0});
 
 		for (const Leg &l : legs) {
-			const Vec2 hip{body.x + l.hip_offset - cam, body.y};
+			const Vec2 hip{body.position.x + l.hip_offset - cam,
+				       body.position.y};
 			const Vec2 foot{l.foot.x - cam, l.foot.y};
 			const Vec2 knee{
 				solve_knee(hip, foot, l1, l2,
@@ -138,7 +165,8 @@ int main()
 			cv.line(knee, foot);
 		}
 
-		Terminal::emit(cv.render() + "a/d walk  s stop  q quit");
+		Terminal::emit(cv.render() +
+			       "a/d walk, w jump,  s stop,  q quit");
 
 		next += tick;
 		std::this_thread::sleep_until(next);
