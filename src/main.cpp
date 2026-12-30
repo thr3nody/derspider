@@ -4,10 +4,13 @@
 #include <cmath>
 #include <sys/ioctl.h>
 #include <csignal>
+#include <vector>
 
 #include "terminal.hpp"
 #include "vec2.hpp"
 #include "canvas.hpp"
+#include "ik.hpp"
+#include "leg.hpp"
 
 namespace
 {
@@ -42,7 +45,20 @@ int main()
 	constexpr double speed{40.0}; // measured in dots per second
 	const double base{cv.h * 0.72};
 
-	Vec2 body{0.0, base};
+	constexpr double l1{14.0};
+	constexpr double l2{14.0};
+	constexpr double rest_height{20.0};
+	constexpr double stride{9.0};
+	constexpr double step_time{0.18};
+	constexpr double step_lift{8.0};
+	constexpr double lead{6.0};
+
+	std::vector<Leg> legs;
+	for (const double off : {-21.0, -7.0, 7.0, 21.0}) {
+		legs.push_back(Leg{off, Vec2{off, ground(off, base)}});
+	}
+	Vec2 body{0.0, base - rest_height};
+
 	double dir{0.0};
 
 	auto next{std::chrono::steady_clock::now()};
@@ -76,6 +92,28 @@ int main()
 		}
 
 		body.x += dir * speed * dt; // update
+		for (std::size_t i{0}; i < legs.size(); ++i) {
+			Leg &l{legs[i]};
+			const double rest_x{body.x + l.hip_offset + dir * lead};
+			if (l.is_stepping)
+				l.advance(dt, step_time, step_lift);
+			else if (std::abs(l.foot.x - rest_x) > stride) {
+				const bool left_ok{i == 0 ||
+						   !legs[i - 1].is_stepping};
+				const bool right_ok{i + 1 == legs.size() ||
+						    !legs[i + 1].is_stepping};
+				if (left_ok && right_ok)
+					l.begin_step(
+						{rest_x, ground(rest_x, base)});
+			}
+		}
+
+		double mean_y{0.0};
+		for (const Leg &l : legs)
+			mean_y += l.foot.y;
+		mean_y /= static_cast<double>(legs.size());
+		body.y += (mean_y - rest_height - body.y) *
+			  (1.0 - std::exp(-10.0 * dt));
 
 		// draw/render
 		cv.clear();
@@ -84,9 +122,21 @@ int main()
 			cv.dot(sx, static_cast<int>(std::lround(
 					   ground(sx + cam, base))));
 		}
-		const double bx{body.x - cam};
-		const double by{ground(body.x, base) - 6.0};
-		cv.line(Vec2{bx - 4.0, by}, Vec2{bx + 4.0, by});
+		const double first{body.x + legs.front().hip_offset - 4.0 -
+				   cam};
+		const double last{body.x + legs.back().hip_offset + 4.0 - cam};
+		cv.line(Vec2{first, body.y}, Vec2{last, body.y});
+		cv.line(Vec2{first, body.y + 1.0}, Vec2{last, body.y + 1.0});
+
+		for (const Leg &l : legs) {
+			const Vec2 hip{body.x + l.hip_offset - cam, body.y};
+			const Vec2 foot{l.foot.x - cam, l.foot.y};
+			const Vec2 knee{
+				solve_knee(hip, foot, l1, l2,
+					   l.hip_offset < 0.0 ? 1.0 : -1.0)};
+			cv.line(hip, knee);
+			cv.line(knee, foot);
+		}
 
 		Terminal::emit(cv.render() + "a/d walk  s stop  q quit");
 
